@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# gstack-browse wrapper — gb
+# Usage: gb <command> [args...]
+set -euo pipefail
+
+BROWSE_BIN="/tmp/gstack/browse/dist/browse"
+FIND_BIN="/tmp/gstack/browse/dist/find-browse"
+
+# Ensure gstack is installed
+if [[ ! -x "$BROWSE_BIN" ]]; then
+  echo "gstack browse not found. Run install first." >&2
+  exit 1
+fi
+
+# Auto-detect container/sandbox environment
+if [[ -z "${CI:-}" && -z "${CONTAINER:-}" ]]; then
+  # Check if we're in a container or sandbox-restricted environment
+  if grep -qE '(docker|lxc|containerd)' /proc/1/cgroup 2>/dev/null || \
+     [[ -f /.dockerenv ]] || \
+     ! unshare --user echo "ok" &>/dev/null; then
+    export CI=true
+  fi
+fi
+
+if [[ $# -eq 0 ]]; then
+  exec "$BROWSE_BIN" help
+fi
+
+cmd="$1"
+shift
+
+# Intercept special commands
+case "$cmd" in
+  install)
+    echo "Installing gstack browse..."
+    mkdir -p /tmp/gstack
+    if [[ ! -d /tmp/gstack/.git ]]; then
+      git clone https://github.com/garrytan/gstack.git /tmp/gstack
+    fi
+    cd /tmp/gstack
+    # Check if bun is available
+    if command -v bun &>/dev/null; then
+      bun install --frozen-lockfile 2>/dev/null || bun install
+      bun run build:browse
+    elif command -v npm &>/dev/null; then
+      npm install
+      npm run build:browse
+    else
+      echo "Error: bun or npm required" >&2
+      exit 1
+    fi
+    echo "Done. gstack browse installed to $BROWSE_BIN"
+    ;;
+  open)
+    # Open URL and take snapshot — most common workflow
+    "$BROWSE_BIN" goto "$1" && "$BROWSE_BIN" snapshot -i
+    ;;
+  read)
+    # Open URL and extract text
+    "$BROWSE_BIN" goto "$1" && "$BROWSE_BIN" text
+    ;;
+  shot)
+    # Open URL and screenshot
+    local_path="${2:-/tmp/gstack_screenshot.png}"
+    "$BROWSE_BIN" goto "$1" && "$BROWSE_BIN" screenshot "$local_path"
+    ;;
+  pdf)
+    # Open URL and save as PDF
+    local_path="${2:-/tmp/gstack_page.pdf}"
+    "$BROWSE_BIN" goto "$1" && "$BROWSE_BIN" pdf "$local_path"
+    ;;
+  form)
+    # Fill a form: gb form <url> <selector> <value>
+    url="$1"; sel="$2"; val="$3"
+    "$BROWSE_BIN" goto "$url" && "$BROWSE_BIN" fill "$sel" "$val" && "$BROWSE_BIN" snapshot -i
+    ;;
+  find)
+    # Use find-browse for page discovery
+    exec "$FIND_BIN" "$@"
+    ;;
+  *)
+    # Pass through to browse binary
+    exec "$BROWSE_BIN" "$cmd" "$@"
+    ;;
+esac
